@@ -1,0 +1,92 @@
+"""Add tasks to a local JSON task file."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+
+def load_tasks(path):
+    try:
+        with path.open(encoding="utf-8") as source:
+            tasks = json.load(source)
+    except FileNotFoundError:
+        return []
+
+    if not isinstance(tasks, list):
+        raise ValueError("expected a JSON array of tasks")
+    seen_ids = set()
+    for task in tasks:
+        if not isinstance(task, dict):
+            raise ValueError("expected a task object")
+        task_id = task.get("id")
+        title = task.get("title", task.get("description"))
+        if (
+            type(task_id) is not int
+            or task_id < 1
+            or task_id in seen_ids
+            or not isinstance(title, str)
+            or not title.strip()
+            or type(task.get("completed")) is not bool
+        ):
+            raise ValueError("invalid task record or duplicate task ID")
+        seen_ids.add(task_id)
+        if "title" not in task:
+            task["title"] = task.pop("description")
+    return tasks
+
+
+def save_tasks(path, tasks):
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as target:
+            temporary_path = Path(target.name)
+            json.dump(tasks, target, indent=2)
+            target.write("\n")
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def add_task(tasks, title):
+    title = title.strip()
+    if not title:
+        raise ValueError("title must not be blank")
+    task_id = max((task["id"] for task in tasks), default=0) + 1
+    tasks.append({"id": task_id, "title": title, "completed": False})
+    return task_id
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("add", help="add a pending task").add_argument("title")
+    args = parser.parse_args(argv)
+    if not args.title.strip():
+        parser.error("title must not be blank")
+
+    path = Path("tasks.json")
+    try:
+        tasks = load_tasks(path)
+    except (OSError, ValueError) as error:
+        print(f"Could not read {path}: {error}", file=sys.stderr)
+        return 1
+
+    task_id = add_task(tasks, args.title)
+    try:
+        save_tasks(path, tasks)
+    except OSError as error:
+        print(f"Could not save {path}: {error}", file=sys.stderr)
+        return 1
+
+    print(f"Added task {task_id}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
