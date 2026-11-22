@@ -1,4 +1,4 @@
-"""Add and list tasks in a local JSON task file."""
+"""Add, list, and complete tasks in a local JSON task file."""
 
 import argparse
 import json
@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-def load_tasks(path):
+def load_tasks(path, *, normalize_legacy=True):
     try:
         with path.open(encoding="utf-8") as source:
             tasks = json.load(source)
@@ -33,7 +33,7 @@ def load_tasks(path):
         ):
             raise ValueError("invalid task record or duplicate task ID")
         seen_ids.add(task_id)
-        if "title" not in task:
+        if normalize_legacy and "title" not in task:
             task["title"] = task.pop("description")
     return tasks
 
@@ -77,18 +77,39 @@ def list_tasks(tasks):
             print(row.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
+def complete_task(tasks, task_id):
+    for task in tasks:
+        if task["id"] == task_id:
+            if task["completed"]:
+                return False
+            task["completed"] = True
+            return True
+    raise ValueError(f"No task with ID {task_id}.")
+
+
+def positive_task_id(value):
+    if value.isascii() and value.isdecimal():
+        task_id = int(value)
+        if task_id > 0:
+            return task_id
+    raise argparse.ArgumentTypeError("task ID must be a positive integer")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("add", help="add a pending task").add_argument("title")
     commands.add_parser("list", help="list saved tasks")
+    commands.add_parser("done", help="mark a task complete").add_argument(
+        "task_id", type=positive_task_id
+    )
     args = parser.parse_args(argv)
     if args.command == "add" and not args.title.strip():
         parser.error("title must not be blank")
 
     path = Path("tasks.json")
     try:
-        tasks = load_tasks(path)
+        tasks = load_tasks(path, normalize_legacy=args.command != "done")
     except (OSError, ValueError) as error:
         print(f"Could not read {path}: {error}", file=sys.stderr)
         return 1
@@ -97,14 +118,27 @@ def main(argv=None):
         list_tasks(tasks)
         return 0
 
-    task_id = add_task(tasks, args.title)
+    if args.command == "done":
+        try:
+            changed = complete_task(tasks, args.task_id)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        if not changed:
+            print(f"Task {args.task_id} is already completed.")
+            return 0
+        message = f"Completed task {args.task_id}."
+    else:
+        task_id = add_task(tasks, args.title)
+        message = f"Added task {task_id}."
+
     try:
         save_tasks(path, tasks)
     except OSError as error:
         print(f"Could not save {path}: {error}", file=sys.stderr)
         return 1
 
-    print(f"Added task {task_id}.")
+    print(message)
     return 0
 
 
