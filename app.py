@@ -1,4 +1,4 @@
-"""Add, list, and complete tasks in a local JSON task file."""
+"""Manage tasks in a local JSON task file."""
 
 import argparse
 import json
@@ -87,6 +87,14 @@ def complete_task(tasks, task_id):
     raise ValueError(f"No task with ID {task_id}.")
 
 
+def delete_task(tasks, task_id):
+    for index, task in enumerate(tasks):
+        if task["id"] == task_id:
+            del tasks[index]
+            return
+    raise ValueError(f"No task with ID {task_id}.")
+
+
 def positive_task_id(value):
     if value.isascii() and value.isdecimal():
         task_id = int(value)
@@ -103,13 +111,16 @@ def main(argv=None):
     commands.add_parser("done", help="mark a task complete").add_argument(
         "task_id", type=positive_task_id
     )
+    commands.add_parser("delete", help="delete a saved task").add_argument(
+        "task_id", type=positive_task_id
+    )
     args = parser.parse_args(argv)
     if args.command == "add" and not args.title.strip():
         parser.error("title must not be blank")
 
     path = Path("tasks.json")
     try:
-        tasks = load_tasks(path, normalize_legacy=args.command != "done")
+        tasks = load_tasks(path, normalize_legacy=args.command in ("add", "list"))
     except (OSError, ValueError) as error:
         print(f"Could not read {path}: {error}", file=sys.stderr)
         return 1
@@ -128,6 +139,13 @@ def main(argv=None):
             print(f"Task {args.task_id} is already completed.")
             return 0
         message = f"Completed task {args.task_id}."
+    elif args.command == "delete":
+        try:
+            delete_task(tasks, args.task_id)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        message = f"Deleted task {args.task_id}."
     else:
         task_id = add_task(tasks, args.title)
         message = f"Added task {task_id}."

@@ -36,6 +36,18 @@ class CompleteTaskTests(unittest.TestCase):
             app.complete_task([], 2)
 
 
+class DeleteTaskTests(unittest.TestCase):
+    def test_delete_preserves_surviving_records(self):
+        first = {"id": 7, "description": "Read", "completed": False}
+        last = {"id": 3, "title": "Write", "completed": True}
+        tasks = [first, {"id": 1, "title": "Review", "completed": False}, last]
+        app.delete_task(tasks, 1)
+        self.assertEqual(tasks, [first, last])
+        with self.assertRaisesRegex(ValueError, "No task with ID 1"):
+            app.delete_task(tasks, 1)
+        self.assertEqual(tasks, [first, last])
+
+
 class StoredTaskTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -112,7 +124,8 @@ class StoredTaskTests(unittest.TestCase):
         self.path.write_text("[]\n")
         for args in (("add", ""), ("add", "  "), ("list", "extra"), ("done",),
                      ("done", "0"), ("done", "-1"), ("done", "1.5"), ("done", "abc"),
-                     ("complete", "1"), ("delete", "1")):
+                     ("complete", "1"), ("delete",), ("delete", "0"),
+                     ("delete", "-1"), ("delete", "1.5"), ("delete", "abc")):
             with self.subTest(args=args):
                 result = self.run_cli(*args)
                 self.assertEqual(result.returncode, 2)
@@ -122,7 +135,7 @@ class StoredTaskTests(unittest.TestCase):
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
         for contents in ("{", "[{}]", f"[{record}, {record}]"):
-            for args in (("add", "Buy milk"), ("list",), ("done", "1")):
+            for args in (("add", "Buy milk"), ("list",), ("done", "1"), ("delete", "1")):
                 with self.subTest(contents=contents, args=args):
                     self.path.write_text(contents)
                     result = self.run_cli(*args)
@@ -163,18 +176,25 @@ class StoredTaskTests(unittest.TestCase):
                 else:
                     self.assertEqual(self.path.read_bytes(), contents)
 
-    def test_done_handles_save_failure(self):
+    def test_done_and_delete_handle_save_failure(self):
         original = b'[{"id": 1, "title": "Read", "completed": false}]'
         self.path.write_bytes(original)
+
         def local_path(name):
             return self.path if name == "tasks.json" else Path(name)
 
-        with patch("app.Path", side_effect=local_path), patch(
-            "app.os.replace", side_effect=OSError("cannot replace")
-        ), patch("sys.stderr", new_callable=io.StringIO) as stderr:
-            self.assertEqual(app.main(["done", "1"]), 1)
-        self.assertIn("Could not save", stderr.getvalue())
-        self.assertEqual(self.path.read_bytes(), original)
+        for command in ("done", "delete"):
+            with self.subTest(command=command):
+                with patch("app.Path", side_effect=local_path), patch(
+                    "app.os.replace", side_effect=OSError("cannot replace")
+                ), patch("sys.stderr", new_callable=io.StringIO) as stderr, patch(
+                    "sys.stdout", new_callable=io.StringIO
+                ) as stdout:
+                    self.assertEqual(app.main([command, "1"]), 1)
+                self.assertIn("Could not save", stderr.getvalue())
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_failed_replacement_keeps_original_file(self):
         self.path.write_text("[]\n")
@@ -183,3 +203,28 @@ class StoredTaskTests(unittest.TestCase):
                 app.save_tasks(self.path, [])
         self.assertEqual(self.path.read_text(), "[]\n")
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_delete_persists_without_renumbering_and_can_empty_store(self):
+        legacy = {"id": 7, "description": "Read", "completed": True}
+        app.save_tasks(self.path, [legacy, {"id": 2, "title": "Write", "completed": False}])
+
+        result = self.run_cli("delete", "2")
+        self.assertEqual((result.returncode, result.stdout), (0, "Deleted task 2.\n"))
+        self.assertEqual(json.loads(self.path.read_bytes()), [legacy])
+        listing = self.run_cli("list")
+        self.assertEqual((listing.returncode, listing.stdout), (0, "7. [x] Read\n"))
+        original = self.path.read_bytes()
+        repeated = self.run_cli("delete", "2")
+        self.assertEqual((repeated.returncode, repeated.stderr), (1, "No task with ID 2.\n"))
+        self.assertEqual(self.path.read_bytes(), original)
+
+        result = self.run_cli("delete", "7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.path.read_bytes()), [])
+        listing = self.run_cli("list")
+        self.assertEqual((listing.returncode, listing.stdout), (0, "No tasks.\n"))
+
+    def test_delete_from_missing_store_does_not_create_it(self):
+        result = self.run_cli("delete", "2")
+        self.assertEqual((result.returncode, result.stderr), (1, "No task with ID 2.\n"))
+        self.assertFalse(self.path.exists())
