@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,18 @@ class AddTaskTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "title must not be blank"):
             app.add_task(tasks, " \t ")
         self.assertEqual(tasks, [])
+
+
+class CompleteTaskTests(unittest.TestCase):
+    def test_completion_is_idempotent(self):
+        tasks = [{"id": 2, "title": "Read", "completed": False}]
+        self.assertTrue(app.complete_task(tasks, 2))
+        self.assertEqual(tasks, [{"id": 2, "title": "Read", "completed": True}])
+        self.assertFalse(app.complete_task(tasks, 2))
+
+    def test_unknown_id(self):
+        with self.assertRaisesRegex(ValueError, "No task with ID 2"):
+            app.complete_task([], 2)
 
 
 class StoredTaskTests(unittest.TestCase):
@@ -97,7 +110,8 @@ class StoredTaskTests(unittest.TestCase):
 
     def test_invalid_arguments_leave_storage_untouched(self):
         self.path.write_text("[]\n")
-        for args in (("add", ""), ("add", "  "), ("list", "extra"), ("done", "1"),
+        for args in (("add", ""), ("add", "  "), ("list", "extra"), ("done",),
+                     ("done", "0"), ("done", "-1"), ("done", "1.5"), ("done", "abc"),
                      ("complete", "1"), ("delete", "1")):
             with self.subTest(args=args):
                 result = self.run_cli(*args)
@@ -108,7 +122,7 @@ class StoredTaskTests(unittest.TestCase):
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
         for contents in ("{", "[{}]", f"[{record}, {record}]"):
-            for args in (("add", "Buy milk"), ("list",)):
+            for args in (("add", "Buy milk"), ("list",), ("done", "1")):
                 with self.subTest(contents=contents, args=args):
                     self.path.write_text(contents)
                     result = self.run_cli(*args)
@@ -116,6 +130,51 @@ class StoredTaskTests(unittest.TestCase):
                     self.assertIn("Could not read tasks.json", result.stderr)
                     self.assertEqual(result.stdout, "")
                     self.assertEqual(self.path.read_text(), contents)
+
+    def test_done_persists_across_invocations_and_preserves_other_tasks(self):
+        legacy = {"id": 7, "description": "Read", "completed": False}
+        added = self.run_cli("add", "Write")
+        self.assertEqual(added.returncode, 0, added.stderr)
+        app.save_tasks(self.path, [legacy, *app.load_tasks(self.path)])
+
+        result = self.run_cli("done", "01")
+        self.assertEqual((result.returncode, result.stdout), (0, "Completed task 1.\n"))
+        self.assertEqual(json.loads(self.path.read_text()), [
+            legacy,
+            {"id": 1, "title": "Write", "completed": True},
+        ])
+        listing = self.run_cli("list")
+        self.assertEqual((listing.returncode, listing.stdout), (0, "7. [ ] Read\n1. [x] Write\n"))
+
+        original = self.path.read_bytes()
+        repeated = self.run_cli("done", "1")
+        self.assertEqual((repeated.returncode, repeated.stdout), (0, "Task 1 is already completed.\n"))
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_done_unknown_id_preserves_storage(self):
+        for contents in (None, b"[ ]\n", b'[{"id": 1, "title": "Read", "completed": false}]'):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    self.path.write_bytes(contents)
+                result = self.run_cli("done", "2")
+                self.assertEqual((result.returncode, result.stderr), (1, "No task with ID 2.\n"))
+                if contents is None:
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), contents)
+
+    def test_done_handles_save_failure(self):
+        original = b'[{"id": 1, "title": "Read", "completed": false}]'
+        self.path.write_bytes(original)
+        def local_path(name):
+            return self.path if name == "tasks.json" else Path(name)
+
+        with patch("app.Path", side_effect=local_path), patch(
+            "app.os.replace", side_effect=OSError("cannot replace")
+        ), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            self.assertEqual(app.main(["done", "1"]), 1)
+        self.assertIn("Could not save", stderr.getvalue())
+        self.assertEqual(self.path.read_bytes(), original)
 
     def test_failed_replacement_keeps_original_file(self):
         self.path.write_text("[]\n")
