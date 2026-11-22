@@ -1,4 +1,4 @@
-"""Add tasks to a local JSON task file."""
+"""Add and list tasks in a local JSON task file."""
 
 import argparse
 import json
@@ -62,12 +62,28 @@ def add_task(tasks, title):
     return task_id
 
 
+def list_tasks(tasks):
+    if not tasks:
+        print("No tasks.")
+        return
+
+    for task in tasks:
+        status = "x" if task["completed"] else " "
+        row = f'{task["id"]}. [{status}] {task["title"]}'
+        try:
+            print(row)
+        except UnicodeEncodeError as error:
+            encoding = error.encoding
+            print(row.encode(encoding, errors="backslashreplace").decode(encoding))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("add", help="add a pending task").add_argument("title")
+    commands.add_parser("list", help="list saved tasks")
     args = parser.parse_args(argv)
-    if not args.title.strip():
+    if args.command == "add" and not args.title.strip():
         parser.error("title must not be blank")
 
     path = Path("tasks.json")
@@ -76,6 +92,10 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(f"Could not read {path}: {error}", file=sys.stderr)
         return 1
+
+    if args.command == "list":
+        list_tasks(tasks)
+        return 0
 
     task_id = add_task(tasks, args.title)
     try:

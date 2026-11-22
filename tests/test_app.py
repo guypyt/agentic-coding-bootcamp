@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -28,13 +29,45 @@ class StoredTaskTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "tasks.json"
 
-    def run_cli(self, *args):
+    def run_cli(self, *args, env=None):
         return subprocess.run(
             [sys.executable, str(Path(app.__file__).resolve()), *args],
             cwd=self.path.parent,
             capture_output=True,
             text=True,
+            env=env,
         )
+
+    def test_list_does_not_save(self):
+        with patch("app.load_tasks", return_value=[]), patch("app.save_tasks") as save:
+            with patch("sys.stdout"):
+                self.assertEqual(app.main(["list"]), 0)
+        save.assert_not_called()
+
+    def test_list_missing_or_empty_store(self):
+        result = self.run_cli("list")
+        self.assertEqual((result.returncode, result.stdout), (0, "No tasks.\n"))
+        self.assertFalse(self.path.exists())
+
+        self.path.write_bytes(b"[ ]\n")
+        result = self.run_cli("list")
+        self.assertEqual((result.returncode, result.stdout), (0, "No tasks.\n"))
+        self.assertEqual(self.path.read_bytes(), b"[ ]\n")
+
+    def test_list_preserves_order_and_legacy_storage(self):
+        app.save_tasks(self.path, [
+            {"id": 7, "title": "Café", "completed": False},
+            {"id": 2, "description": "Read chapter", "completed": True},
+        ])
+        original = self.path.read_bytes()
+        for encoding, title in (("utf-8", "Café"), ("ascii", r"Caf\xe9")):
+            with self.subTest(encoding=encoding):
+                result = self.run_cli("list", env={**os.environ, "PYTHONIOENCODING": encoding})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout, f"7. [ ] {title}\n2. [x] Read chapter\n"
+                )
+                self.assertEqual(self.path.read_bytes(), original)
 
     def test_add_across_invocations(self):
         self.assertEqual(app.load_tasks(self.path), [])
@@ -46,6 +79,9 @@ class StoredTaskTests(unittest.TestCase):
             {"id": 1, "title": "Buy milk", "completed": False},
             {"id": 2, "title": "Read", "completed": False},
         ])
+        result = self.run_cli("list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "1. [ ] Buy milk\n2. [ ] Read\n")
 
     def test_preserve_existing_tasks_and_upgrade_legacy_title(self):
         first = {"id": 2, "title": "Café", "completed": True}
@@ -61,7 +97,7 @@ class StoredTaskTests(unittest.TestCase):
 
     def test_invalid_arguments_leave_storage_untouched(self):
         self.path.write_text("[]\n")
-        for args in (("add", ""), ("add", "  "), ("list",), ("done", "1"),
+        for args in (("add", ""), ("add", "  "), ("list", "extra"), ("done", "1"),
                      ("complete", "1"), ("delete", "1")):
             with self.subTest(args=args):
                 result = self.run_cli(*args)
@@ -72,12 +108,14 @@ class StoredTaskTests(unittest.TestCase):
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
         for contents in ("{", "[{}]", f"[{record}, {record}]"):
-            with self.subTest(contents=contents):
-                self.path.write_text(contents)
-                result = self.run_cli("add", "Buy milk")
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("Could not read tasks.json", result.stderr)
-                self.assertEqual(self.path.read_text(), contents)
+            for args in (("add", "Buy milk"), ("list",)):
+                with self.subTest(contents=contents, args=args):
+                    self.path.write_text(contents)
+                    result = self.run_cli(*args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Could not read tasks.json", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(self.path.read_text(), contents)
 
     def test_failed_replacement_keeps_original_file(self):
         self.path.write_text("[]\n")
