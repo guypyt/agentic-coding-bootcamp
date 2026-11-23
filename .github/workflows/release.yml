@@ -1,0 +1,158 @@
+name: GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Verify version and release notes
+        id: version
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          with open("pyproject.toml", "rb") as metadata:
+              version = tomllib.load(metadata)["project"]["version"]
+
+          component = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"{component}\.{component}\.{component}", version):
+              raise SystemExit(f"Expected a MAJOR.MINOR.PATCH package version, got {version!r}.")
+
+          tag = f"v{version}"
+          if os.environ["RELEASE_EVENT"] == "push":
+              ref = os.environ["RELEASE_REF"]
+              if ref != tag:
+                  raise SystemExit(f"Expected tag {tag!r} for this package version, got {ref!r}.")
+              subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", "HEAD", "origin/main"],
+                  check=True,
+              )
+
+          notes = Path("docs/releases") / f"{tag}.md"
+          if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
+              raise SystemExit(f"Missing release notes in {notes}.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"tag={tag}", file=output)
+          PY
+
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/python-ci.yml
+
+  build:
+    needs: [preflight, validate]
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.distributions.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Build and verify distributions
+        id: distributions
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          python -m pip install build twine
+          python -m build --outdir release-bundle
+          version="${RELEASE_TAG#v}"
+          wheel="release-bundle/task_tracker-${version}-py3-none-any.whl"
+          sdist="release-bundle/task_tracker-${version}.tar.gz"
+          python -m twine check --strict "$wheel" "$sdist"
+
+          work_dir=$(mktemp -d)
+          trap 'rm -rf "$work_dir"' EXIT
+          python -m venv "$work_dir"
+          "$work_dir/bin/python" -m pip install --no-index "$wheel"
+          TASK_TRACKER_WHEEL=1 "$work_dir/bin/python" tests/installation_smoke.py
+          cp "docs/releases/$RELEASE_TAG.md" release-bundle/notes.md
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-distributions
+          path: |
+            release-bundle/*.whl
+            release-bundle/*.tar.gz
+            release-bundle/notes.md
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-distributions
+          path: release-bundle
+      - name: Create GitHub release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq \
+            '.[] | .tag_name')
+          if grep -Fxq -- "$RELEASE_TAG" <<< "$existing"; then
+            echo "A release already exists for $RELEASE_TAG. Review it in GitHub."
+            exit 1
+          fi
+
+          refs_dir=$(mktemp -d)
+          trap 'rm -rf "$refs_dir"' EXIT
+          git init --quiet --bare "$refs_dir"
+          git -C "$refs_dir" -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' fetch --quiet --no-tags \
+            "$GITHUB_SERVER_URL/$GH_REPO.git" \
+            "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG" \
+            'refs/heads/main:refs/heads/main'
+          tagged_commit=$(git -C "$refs_dir" rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if [[ "$tagged_commit" != "$RELEASE_COMMIT" ]]; then
+            echo "Remote tag $RELEASE_TAG no longer points to the tested commit."
+            exit 1
+          fi
+          if ! git -C "$refs_dir" merge-base --is-ancestor "$tagged_commit" refs/heads/main; then
+            echo "The tested commit is no longer reachable from remote main."
+            exit 1
+          fi
+
+          version="${RELEASE_TAG#v}"
+          gh release create "$RELEASE_TAG" --draft --verify-tag \
+            --title "Task Tracker $version" --notes-file release-bundle/notes.md \
+            "release-bundle/task_tracker-${version}-py3-none-any.whl" \
+            "release-bundle/task_tracker-${version}.tar.gz"
