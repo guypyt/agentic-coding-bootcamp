@@ -35,6 +35,8 @@ git diff --check
 
 ## Agent workflow and Git
 
+- Use the OpenAI Developer Docs MCP server for questions about OpenAI APIs,
+  Codex, Skills, Subagents, and MCP when it is available.
 - Follow Explore → Plan → Code → Test → Review. Inspect the working
   tree and relevant code first, keep changes scoped, run the full suite, and
   report the actual results.
