@@ -81,5 +81,9 @@ The task keeps its ID, completion status, and position in the list.
 python3 -m unittest discover -s tests -v
 ```
 
+## Releases
+
+See the [release process](docs/releasing.md) for versioning and GitHub release steps.
+
 ## Workflow
 Explore -> Plan -> Code -> Test -> Review -> Commit
