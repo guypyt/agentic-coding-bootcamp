@@ -143,6 +143,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("add", help="add a pending task").add_argument("title")
     commands.add_parser("list", help="list saved tasks")
+    commands.add_parser("stats", help="show total, completed, and pending task counts")
     commands.add_parser("done", help="mark a task complete").add_argument(
         "task_id", type=positive_task_id
     )
@@ -189,6 +190,13 @@ def _run_command(args, logger=None):
     log_event(logging.DEBUG, "storage_loaded", "ok")
     if args.command == "list":
         list_tasks(tasks)
+        log_event(logging.INFO, "command_succeeded", "ok")
+        return 0
+
+    if args.command == "stats":
+        total = len(tasks)
+        completed = sum(task["completed"] for task in tasks)
+        print(f"Total: {total}\nCompleted: {completed}\nPending: {total - completed}")
         log_event(logging.INFO, "command_succeeded", "ok")
         return 0
 

@@ -83,6 +83,68 @@ class StoredTaskTests(unittest.TestCase):
             env=env,
         )
 
+    def test_stats_missing_and_empty_stores(self):
+        for contents in (None, b" [ ]\n"):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    self.path.write_bytes(contents)
+                self.assert_stats(0, 0)
+                if contents is None:
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), contents)
+
+    def assert_stats(self, total, completed):
+        result = self.run_cli("stats")
+        expected = f"Total: {total}\nCompleted: {completed}\nPending: {total - completed}\n"
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, ""))
+
+    def test_stats_after_mutations(self):
+        self.path.write_bytes(b'[{"id":7,"description":"Legacy","completed":false}]\n')
+        self.assert_stats(1, 0)
+        for args, total, completed in [
+            (("add", "Second"), 2, 0),
+            (("edit", "7", "Edited"), 2, 0),
+            (("done", "7"), 2, 1),
+            (("delete", "8"), 1, 1),
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_cli(*args).returncode, 0)
+                before = self.path.read_bytes()
+                self.assert_stats(total, completed)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_stats_never_calls_saver(self):
+        with patch("app.load_tasks", return_value=[]), patch("app.save_tasks") as save:
+            with patch("sys.stdout"):
+                self.assertEqual(app.main(["stats"]), 0)
+        save.assert_not_called()
+
+    def test_stats_rejects_extra_arguments(self):
+        result = self.run_cli("stats", "extra")
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("unrecognized arguments", result.stderr)
+        self.assertFalse(self.path.exists())
+
+    def test_stats_logging_and_legacy_records(self):
+        valid = (b'[{"id":7,"description":"Private title","completed":true},'
+                 b'{"id":2,"title":"Other title","completed":false}]\n')
+        for contents in (valid, b'{"title":"Private title"'):
+            with self.subTest(contents=contents):
+                self.path.write_bytes(contents)
+                result = self.run_cli("--log-level", "INFO", "stats")
+                if contents == valid:
+                    self.assertEqual((result.returncode, result.stdout),
+                                     (0, "Total: 2\nCompleted: 1\nPending: 1\n"))
+                    record, = result.stderr.splitlines()
+                    self.assert_log(record, "INFO", "command_succeeded", "ok", "stats")
+                else:
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    message, record = result.stderr.splitlines()
+                    self.assertTrue(message.startswith("Could not read tasks.json:"))
+                    self.assert_log(record, "ERROR", "storage_read_failed", "error", "stats")
+                self.assertEqual(self.path.read_bytes(), contents)
+
     def test_list_does_not_save(self):
         with patch("app.load_tasks", return_value=[]), patch("app.save_tasks") as save:
             with patch("sys.stdout"):
@@ -314,7 +376,7 @@ class StoredTaskTests(unittest.TestCase):
 
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
-        commands = (("add", "Buy milk"), ("list",), ("done", "1"),
+        commands = (("add", "Buy milk"), ("list",), ("stats",), ("done", "1"),
                     ("delete", "1"), ("edit", "1", "New"))
         for contents in (b"{", b"[{}]", f"[{record}, {record}]".encode("utf-8")):
             for args in commands:
