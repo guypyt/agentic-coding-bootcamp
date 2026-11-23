@@ -1,0 +1,65 @@
+name: Security
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+      - 'bootcamp/**'
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Audit Python dependencies
+        shell: bash
+        run: |
+          work_dir=$(mktemp -d)
+          trap 'rm -rf "$work_dir"' EXIT
+
+          python -m venv "$work_dir/auditor"
+          python -m venv --without-pip "$work_dir/project"
+          "$work_dir/auditor/bin/python" -I -m pip install --only-binary=:all: 'pip-audit==2.10.1'
+
+          python -I - "$work_dir/project" <<'PY'
+          import subprocess
+          import sys
+          import tomllib
+
+          with open("pyproject.toml", "rb") as file:
+              metadata = tomllib.load(file)
+          requirements = [
+              *metadata["project"].get("dependencies", []),
+              *metadata["build-system"]["requires"],
+              "build",
+              "twine",
+          ]
+          subprocess.run(
+              [
+                  sys.executable, "-I", "-m", "pip", "--python", sys.argv[1],
+                  "install", "--only-binary=:all:", "-r", "requirements-dev.txt",
+                  "--", *requirements,
+              ],
+              check=True,
+          )
+          PY
+
+          site_packages=$("$work_dir/project/bin/python" -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          python -I -m pip list --path "$site_packages"
+          "$work_dir/auditor/bin/python" -I -m pip_audit --strict --path "$site_packages"
