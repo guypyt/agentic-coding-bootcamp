@@ -48,6 +48,25 @@ class DeleteTaskTests(unittest.TestCase):
         self.assertEqual(tasks, [first, last])
 
 
+class EditTaskTests(unittest.TestCase):
+    def test_edit_trims_title_and_preserves_other_fields(self):
+        sibling = {"id": 7, "description": "Read", "completed": False}
+        target = {"id": 2, "title": "Write", "completed": True, "tag": "work"}
+        tasks = [sibling.copy(), target.copy()]
+        app.edit_task(tasks, 2, "  Review draft  ")
+        self.assertEqual(tasks, [sibling, dict(target, title="Review draft")])
+
+    def test_rejected_edits_leave_tasks_unchanged(self):
+        task = {"id": 1, "title": "Read", "completed": False}
+        tasks = [task.copy()]
+        with self.assertRaisesRegex(ValueError, "title must not be blank"):
+            app.edit_task(tasks, 1, " \t ")
+        self.assertEqual(tasks, [task])
+        with self.assertRaisesRegex(ValueError, "No task with ID 2"):
+            app.edit_task(tasks, 2, "Write")
+        self.assertEqual(tasks, [task])
+
+
 class StoredTaskTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -124,6 +143,11 @@ class StoredTaskTests(unittest.TestCase):
         original = b"{\n"
         self.path.write_bytes(original)
         invalid_args = [(), ("add", ""), ("add", "  "), ("list", "extra"), ("complete", "1")]
+        invalid_args.extend([("edit",), ("edit", "1"), ("edit", "1", ""),
+                             ("edit", "1", " \t "), ("edit", "1", "New", "extra")])
+        invalid_args.extend(
+            ("edit", value, "New") for value in ("0", "-1", "1.5", "abc", "+1", "١")
+        )
         for command in ("done", "delete"):
             invalid_args.append((command,))
             invalid_args.extend(
@@ -181,15 +205,17 @@ class StoredTaskTests(unittest.TestCase):
 
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
-        for contents in ("{", "[{}]", f"[{record}, {record}]"):
-            for args in (("add", "Buy milk"), ("list",), ("done", "1"), ("delete", "1")):
+        commands = (("add", "Buy milk"), ("list",), ("done", "1"),
+                    ("delete", "1"), ("edit", "1", "New"))
+        for contents in (b"{", b"[{}]", f"[{record}, {record}]".encode("utf-8")):
+            for args in commands:
                 with self.subTest(contents=contents, args=args):
-                    self.path.write_text(contents)
+                    self.path.write_bytes(contents)
                     result = self.run_cli(*args)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("Could not read tasks.json", result.stderr)
                     self.assertEqual(result.stdout, "")
-                    self.assertEqual(self.path.read_text(), contents)
+                    self.assertEqual(self.path.read_bytes(), contents)
 
     def test_done_persists_across_invocations_and_preserves_other_tasks(self):
         legacy = {"id": 7, "description": "Read", "completed": False}
@@ -223,21 +249,56 @@ class StoredTaskTests(unittest.TestCase):
                 else:
                     self.assertEqual(self.path.read_bytes(), contents)
 
-    def test_done_and_delete_handle_save_failure(self):
+    def test_edit_persists_and_preserves_record_shapes(self):
+        legacy = {"id": 7, "description": "Read", "completed": False}
+        current = {"id": 2, "title": "Write", "description": "Old", "completed": True,
+                   "tag": "work"}
+        sibling = {"id": 4, "description": "Proofread", "completed": False}
+        app.save_tasks(self.path, [legacy, current, sibling])
+        for task_id, title in (("02", "  Review draft  "), ("7", "Read chapter")):
+            result = self.run_cli("edit", task_id, title)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, f"Edited task {int(task_id)}.\n")
+            self.assertEqual(result.stderr, "")
+
+        self.assertEqual(json.loads(self.path.read_bytes()), [
+            dict(legacy, description="Read chapter"),
+            dict(current, title="Review draft"),
+            sibling,
+        ])
+        listing = self.run_cli("list")
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        self.assertEqual(listing.stdout, "7. [ ] Read chapter\n2. [x] Review draft\n4. [ ] Proofread\n")
+
+    def test_edit_unknown_id_preserves_storage(self):
+        for contents in (None, b"[ ]\n", b'[{"id": 1, "title": "Read", "completed": false}]'):
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    self.path.write_bytes(contents)
+                result = self.run_cli("edit", "2", "Write")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "No task with ID 2.\n")
+                self.assertEqual(result.stdout, "")
+                if contents is None:
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), contents)
+
+    def test_write_commands_handle_save_failure(self):
         original = b'[{"id": 1, "title": "Read", "completed": false}]'
         self.path.write_bytes(original)
 
         def local_path(name):
             return self.path if name == "tasks.json" else Path(name)
 
-        for command in ("done", "delete"):
-            with self.subTest(command=command):
+        for args in (["done", "1"], ["delete", "1"], ["edit", "1", "New"]):
+            with self.subTest(args=args):
                 with patch("app.Path", side_effect=local_path), patch(
                     "app.os.replace", side_effect=OSError("cannot replace")
                 ), patch("sys.stderr", new_callable=io.StringIO) as stderr, patch(
                     "sys.stdout", new_callable=io.StringIO
                 ) as stdout:
-                    self.assertEqual(app.main([command, "1"]), 1)
+                    self.assertEqual(app.main(args), 1)
                 self.assertIn("Could not save", stderr.getvalue())
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertEqual(self.path.read_bytes(), original)

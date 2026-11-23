@@ -96,6 +96,15 @@ def delete_task(tasks, task_id):
     del tasks[_find_task_index(tasks, task_id)]
 
 
+def edit_task(tasks, task_id, title):
+    title = title.strip()
+    if not title:
+        raise ValueError("title must not be blank")
+    task = tasks[_find_task_index(tasks, task_id)]
+    title_field = "title" if "title" in task else "description"
+    task[title_field] = title
+
+
 def positive_task_id(value):
     if value.isascii() and value.isdecimal():
         task_id = int(value)
@@ -115,8 +124,11 @@ def main(argv=None):
     commands.add_parser("delete", help="delete a saved task").add_argument(
         "task_id", type=positive_task_id
     )
+    edit_parser = commands.add_parser("edit", help="edit a task title")
+    edit_parser.add_argument("task_id", type=positive_task_id)
+    edit_parser.add_argument("title")
     args = parser.parse_args(argv)
-    if args.command == "add" and not args.title.strip():
+    if args.command in ("add", "edit") and not args.title.strip():
         parser.error("title must not be blank")
 
     path = Path("tasks.json")
@@ -147,6 +159,13 @@ def main(argv=None):
             print(error, file=sys.stderr)
             return 1
         message = f"Deleted task {args.task_id}."
+    elif args.command == "edit":
+        try:
+            edit_task(tasks, args.task_id, args.title)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+        message = f"Edited task {args.task_id}."
     else:
         task_id = add_task(tasks, args.title)
         message = f"Added task {task_id}."
