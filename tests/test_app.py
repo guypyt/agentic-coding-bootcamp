@@ -413,6 +413,19 @@ class StoredTaskTests(unittest.TestCase):
                 self.assertEqual(self.path.read_bytes(), original)
                 self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_add_rejects_nonfinite_serialization_without_rewriting(self):
+        original = b'[{"id":1,"title":"Example","completed":false,"estimate":1e999}]\n'
+        self.path.write_bytes(original)
+
+        result = self.run_cli("--log-level", "INFO", "add", "Second task")
+
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        message, record = result.stderr.splitlines()
+        self.assertTrue(message.startswith("Could not save tasks.json:"))
+        self.assert_log(record, "ERROR", "storage_write_failed", "error", "add")
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
     def test_failed_replacement_keeps_original_file(self):
         self.path.write_text("[]\n")
         with patch("app.os.replace", side_effect=OSError("cannot replace")):

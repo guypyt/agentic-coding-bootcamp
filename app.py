@@ -66,7 +66,7 @@ def save_tasks(path, tasks):
             mode="w", encoding="utf-8", dir=path.parent, delete=False
         ) as target:
             temporary_path = Path(target.name)
-            json.dump(tasks, target, indent=2)
+            json.dump(tasks, target, indent=2, allow_nan=False)
             target.write("\n")
         os.replace(temporary_path, path)
     finally:
@@ -226,7 +226,7 @@ def _run_command(args, logger=None):
 
     try:
         save_tasks(path, tasks)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"Could not save {path}: {error}", file=sys.stderr)
         log_event(logging.ERROR, "storage_write_failed", "error")
         return 1
