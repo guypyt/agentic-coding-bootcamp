@@ -1,0 +1,7 @@
+[run]
+source = app
+branch = true
+patch = subprocess
+
+[report]
+show_missing = true
