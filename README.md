@@ -8,12 +8,30 @@ A Python task management application.
 - Use Python standard library only
 - Include automated tests
 
-## Task creation
+## Installation
 
-Run with Python 3.8 or newer.
+The package requires Python 3.11 or newer. CI verifies Python 3.11, 3.12,
+and 3.13. From the repository root, create and activate a virtual environment
+on macOS or Linux:
 
 ```sh
-python3 app.py add "Task title"
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+task-tracker --help
+task-tracker add "Learn Packaging"
+task-tracker list
+```
+
+On Windows PowerShell, activate the environment with
+`.\.venv\Scripts\Activate.ps1` before running the install.
+Run `task-tracker` from the directory where you want to keep `tasks.json`.
+You can also run `python3 app.py` directly from the checkout.
+
+## Task creation
+
+```sh
+task-tracker add "Task title"
 ```
 
 The command appends a pending task to `tasks.json` in the current working
@@ -23,7 +41,7 @@ command at a time.
 ## Task listing
 
 ```sh
-python3 app.py list
+task-tracker list
 ```
 
 Tasks appear in saved order, for example `1. [ ] Buy milk`.
@@ -33,7 +51,7 @@ Incomplete tasks show `[ ]` and completed tasks show `[x]`. An empty or missing 
 ## Task completion
 
 ```sh
-python3 app.py done 2
+task-tracker done 2
 ```
 
 Use the task ID from `list`. If the task is already complete, the command
@@ -42,7 +60,7 @@ reports that and leaves the task file untouched.
 ## Task deletion
 
 ```sh
-python3 app.py delete 2
+task-tracker delete 2
 ```
 
 Use the task ID from `list`. Deletion takes effect immediately and surviving
@@ -51,7 +69,7 @@ tasks keep their IDs.
 ## Task title editing
 
 ```sh
-python3 app.py edit 2 "New title"
+task-tracker edit 2 "New title"
 ```
 
 Use the task ID from `list`. The title must contain non-whitespace text.

@@ -9,3 +9,6 @@ tasks.json
 /.coverage
 /.coverage.*
 /htmlcov/
+/build/
+/dist/
+/*.egg-info/
