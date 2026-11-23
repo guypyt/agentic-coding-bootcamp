@@ -77,22 +77,23 @@ def list_tasks(tasks):
             print(row.encode(encoding, errors="backslashreplace").decode(encoding))
 
 
-def complete_task(tasks, task_id):
-    for task in tasks:
+def _find_task_index(tasks, task_id):
+    for index, task in enumerate(tasks):
         if task["id"] == task_id:
-            if task["completed"]:
-                return False
-            task["completed"] = True
-            return True
+            return index
     raise ValueError(f"No task with ID {task_id}.")
+
+
+def complete_task(tasks, task_id):
+    task = tasks[_find_task_index(tasks, task_id)]
+    if task["completed"]:
+        return False
+    task["completed"] = True
+    return True
 
 
 def delete_task(tasks, task_id):
-    for index, task in enumerate(tasks):
-        if task["id"] == task_id:
-            del tasks[index]
-            return
-    raise ValueError(f"No task with ID {task_id}.")
+    del tasks[_find_task_index(tasks, task_id)]
 
 
 def positive_task_id(value):
