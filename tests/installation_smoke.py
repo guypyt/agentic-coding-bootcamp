@@ -33,6 +33,9 @@ class InstalledCLITests(unittest.TestCase):
 
     def test_metadata_and_help(self):
         installed = distribution("task-tracker")
+        expected_version = os.environ.get("TASK_TRACKER_EXPECTED_VERSION")
+        if expected_version is not None:
+            self.assertEqual(installed.version, expected_version)
         self.assertEqual(installed.metadata["Requires-Python"], ">=3.11")
         self.assertEqual(installed.requires or [], [])
         entry_point = installed.entry_points["task-tracker"]
