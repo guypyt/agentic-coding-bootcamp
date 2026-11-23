@@ -41,3 +41,17 @@ jobs:
         run: |
           python -m coverage combine
           python -m coverage report
+      - name: Verify editable and wheel installations
+        shell: bash
+        run: |
+          work_dir=$(mktemp -d)
+          trap 'rm -rf "$work_dir"' EXIT
+
+          python -m venv "$work_dir/editable"
+          "$work_dir/editable/bin/python" -m pip install -e .
+          "$work_dir/editable/bin/python" tests/installation_smoke.py
+
+          python -m pip wheel --no-deps --wheel-dir "$work_dir/wheels" .
+          python -m venv "$work_dir/wheel"
+          "$work_dir/wheel/bin/python" -m pip install --no-index "$work_dir"/wheels/*.whl
+          TASK_TRACKER_WHEEL=1 "$work_dir/wheel/bin/python" tests/installation_smoke.py
