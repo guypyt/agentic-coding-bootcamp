@@ -121,16 +121,63 @@ class StoredTaskTests(unittest.TestCase):
         ])
 
     def test_invalid_arguments_leave_storage_untouched(self):
-        self.path.write_text("[]\n")
-        for args in (("add", ""), ("add", "  "), ("list", "extra"), ("done",),
-                     ("done", "0"), ("done", "-1"), ("done", "1.5"), ("done", "abc"),
-                     ("complete", "1"), ("delete",), ("delete", "0"),
-                     ("delete", "-1"), ("delete", "1.5"), ("delete", "abc")):
+        original = b"{\n"
+        self.path.write_bytes(original)
+        invalid_args = [(), ("add", ""), ("add", "  "), ("list", "extra"), ("complete", "1")]
+        for command in ("done", "delete"):
+            invalid_args.append((command,))
+            invalid_args.extend(
+                (command, value) for value in ("0", "-1", "1.5", "abc", "+1", "١")
+            )
+        for args in invalid_args:
             with self.subTest(args=args):
                 result = self.run_cli(*args)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("error:", result.stderr)
-                self.assertEqual(self.path.read_text(), "[]\n")
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_add_allocates_after_maximum_id_in_unsorted_store(self):
+        existing = [
+            {"id": 7, "title": "Read", "completed": True},
+            {"id": 2, "title": "Write", "completed": False},
+        ]
+        app.save_tasks(self.path, existing)
+        result = self.run_cli("add", "Review")
+        self.assertEqual((result.returncode, result.stdout), (0, "Added task 8.\n"))
+        self.assertEqual(json.loads(self.path.read_bytes()), [
+            *existing, {"id": 8, "title": "Review", "completed": False},
+        ])
+
+    def test_add_rejects_invalid_store_shapes_and_values_without_rewriting(self):
+        valid = {"id": 1, "title": "Read", "completed": False}
+        invalid_records = (
+            {"id": True}, {"id": 0}, {"id": "1"}, {"title": " \t"},
+            {"title": 1}, {"completed": 0},
+        )
+        fixtures = [b"{}", b"[1]", b'[{"id":1,"title":"\xff","completed":false}]']
+        fixtures.extend(json.dumps([{**valid, **fields}]).encode() for fields in invalid_records)
+        fixtures.append(b'[{"id":1,"title":"Read"}]')
+        for original in fixtures:
+            with self.subTest(original=original):
+                self.path.write_bytes(original)
+                result = self.run_cli("add", "Write")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Could not read tasks.json", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.path.read_bytes(), original)
+
+    def test_done_preserves_legacy_fields_on_target_record(self):
+        legacy = {"id": 7, "description": "Read", "completed": False}
+        other = {"id": 2, "title": "Write", "completed": False}
+        app.save_tasks(self.path, [legacy, other])
+        result = self.run_cli("done", "7")
+        self.assertEqual((result.returncode, result.stdout), (0, "Completed task 7.\n"))
+        self.assertEqual(json.loads(self.path.read_bytes()), [
+            {**legacy, "completed": True}, other,
+        ])
+        listing = self.run_cli("list")
+        self.assertEqual((listing.returncode, listing.stdout), (0, "7. [x] Read\n2. [ ] Write\n"))
 
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
@@ -203,6 +250,36 @@ class StoredTaskTests(unittest.TestCase):
                 app.save_tasks(self.path, [])
         self.assertEqual(self.path.read_text(), "[]\n")
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_add_save_failures_before_replacement_preserve_destination(self):
+        def local_path(name):
+            return self.path if name == "tasks.json" else Path(name)
+
+        def fail_after_partial_write(tasks, target, **kwargs):
+            target.write("[")
+            raise OSError("cannot finish writing")
+
+        original = b'[{"id":1,"title":"Read","completed":false}]\n'
+        cases = (
+            (None, patch("app.tempfile.NamedTemporaryFile", side_effect=OSError("cannot create"))),
+            (original, patch("app.json.dump", side_effect=fail_after_partial_write)),
+        )
+        for contents, failure in cases:
+            with self.subTest(existing_store=contents is not None):
+                if contents is not None:
+                    self.path.write_bytes(contents)
+                with patch("app.Path", side_effect=local_path), failure, patch(
+                    "sys.stderr", new_callable=io.StringIO
+                ) as stderr, patch("sys.stdout", new_callable=io.StringIO) as stdout:
+                    self.assertEqual(app.main(["add", "Write"]), 1)
+                self.assertIn(f"Could not save {self.path}:", stderr.getvalue())
+                self.assertEqual(stdout.getvalue(), "")
+                if contents is None:
+                    self.assertFalse(self.path.exists())
+                    self.assertEqual(list(self.path.parent.iterdir()), [])
+                else:
+                    self.assertEqual(self.path.read_bytes(), contents)
+                    self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_delete_persists_without_renumbering_and_can_empty_store(self):
         legacy = {"id": 7, "description": "Read", "completed": True}
