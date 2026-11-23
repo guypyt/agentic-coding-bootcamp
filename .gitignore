@@ -6,3 +6,6 @@ __pycache__/
 !.env.example
 tasks.json
 .DS_Store
+/.coverage
+/.coverage.*
+/htmlcov/

@@ -1,12 +1,15 @@
 # Python CI
 
 Continuous integration (CI) runs automated checks when changes reach GitHub.
-The **Python CI** workflow runs the Task Tracker test suite on a GitHub-hosted
-Ubuntu runner with Python 3.12. The tests use the standard library, so there is
-no dependency installation. If the test command exits with a nonzero status,
-the **Unit tests** job fails. Checkout uses GitHub's built-in token with
-read-only access to repository contents and credential persistence disabled.
+The **Python CI** workflow runs the full Task Tracker test suite on GitHub-hosted
+Ubuntu runners with Python 3.11, 3.12, and 3.13. Each matrix entry has its own
+check, and a failure leaves the other entries running. The Python 3.12 entry
+installs coverage.py and runs the suite under coverage. Checkout uses GitHub's
+built-in token with read-only access to repository contents and credential
+persistence disabled.
 [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) · [Checkout](https://github.com/actions/checkout) · [Setup Python](https://github.com/actions/setup-python)
+
+See [Test coverage](test-coverage.md) for local commands and report interpretation.
 
 ## When CI runs
 
@@ -22,12 +25,13 @@ read-only access to repository contents and credential persistence disabled.
 ## Logs and troubleshooting
 
 In the repository's **Actions** tab, select **Python CI**, open the relevant
-run, and select **Unit tests**. Expand **Run unit tests** to see test names,
-assertion failures, and tracebacks. You can also open the job from the pull
-request's **Checks** tab. [Workflow run logs](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs)
+run, and select **Unit tests (Python …)** for the relevant version. Expand the
+test step to see test names, assertion failures, and tracebacks. On Python 3.12,
+expand **Report coverage** for the results. You can also open the job from the
+pull request's **Checks** tab. [Workflow run logs](https://docs.github.com/en/actions/how-tos/monitor-workflows/use-workflow-run-logs)
 
-- If a test fails, reproduce it from the repository root with Python 3.12
-  using `python -m unittest discover -s tests -v`.
+- If a test fails, reproduce it from the repository root with the Python version
+  shown in the failing check using `python -m unittest discover -s tests -v`.
 - If checkout or Python setup fails, expand that step and read its error
   first. The test command runs after both steps succeed.
 - If a run is missing, check whether the workflow file is present in the
@@ -46,10 +50,12 @@ contributor has skipped or has yet to enable the local hook.
 
 ## Required status checks
 
-The workflow reports the **Unit tests** check. To make that check a merge
-requirement for `main`, a repository administrator can enable **Require status
+The workflow reports one **Unit tests (Python …)** check per matrix entry. To
+make those checks a merge requirement for `main`, a repository administrator
+can enable **Require status
 checks to pass** in a ruleset or branch protection rule that targets `main`.
-After the workflow has run and the check appears in the settings, select
-**Unit tests** as a required check. A failing or pending required check blocks
-merging under that rule. Enforcement is configured in GitHub repository
+After the workflow has run and the checks appear in the settings, select
+**Unit tests (Python 3.11)**, **Unit tests (Python 3.12)**, and
+**Unit tests (Python 3.13)** as required checks. A failing or pending required
+check blocks merging under that rule. Enforcement is configured in GitHub repository
 settings. [Ruleset status checks](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass)
