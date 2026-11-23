@@ -1,4 +1,5 @@
 import io
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -87,6 +88,114 @@ class StoredTaskTests(unittest.TestCase):
             with patch("sys.stdout"):
                 self.assertEqual(app.main(["list"]), 0)
         save.assert_not_called()
+
+    def assert_log(self, line, level, event, status, command):
+        record = json.loads(line)
+        timestamp = record.pop("timestamp")
+        self.assertRegex(timestamp, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+        self.assertEqual(datetime.fromisoformat(timestamp).tzinfo, timezone.utc)
+        self.assertEqual(record, {
+            "level": level, "event": event, "status": status, "command": command,
+        })
+
+    def test_logging_preserves_all_command_outputs_and_hides_titles(self):
+        title = "synthetic-secret\n\x1b[31m"
+        commands = [
+            (("add", title), "Added task 1.\n", "command_succeeded", "ok"),
+            (("list",), f"1. [ ] {title}\n", "command_succeeded", "ok"),
+            (("edit", "1", "other-secret"), "Edited task 1.\n", "command_succeeded", "ok"),
+            (("done", "1"), "Completed task 1.\n", "command_succeeded", "ok"),
+            (("done", "1"), "Task 1 is already completed.\n", "command_noop", "noop"),
+            (("delete", "1"), "Deleted task 1.\n", "command_succeeded", "ok"),
+        ]
+        for prefix in ((), ("--log-level", "INFO")):
+            for args, stdout, event, status in commands:
+                with self.subTest(prefix=prefix, args=args):
+                    result = self.run_cli(*prefix, *args)
+                    self.assertEqual((result.returncode, result.stdout), (0, stdout))
+                    if prefix:
+                        lines = result.stderr.splitlines()
+                        self.assertEqual(len(lines), 1)
+                        self.assert_log(lines[0], "INFO", event, status, args[0])
+                    else:
+                        self.assertEqual(result.stderr, "")
+
+    def test_logging_thresholds(self):
+        result = self.run_cli("--log-level", "DEBUG", "list")
+        self.assertEqual((result.returncode, result.stdout), (0, "No tasks.\n"))
+        start, load, success = result.stderr.splitlines()
+        self.assert_log(start, "DEBUG", "command_started", "started", "list")
+        self.assert_log(load, "DEBUG", "storage_loaded", "ok", "list")
+        self.assert_log(success, "INFO", "command_succeeded", "ok", "list")
+
+        result = self.run_cli("--log-level", "WARNING", "list")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "No tasks.\n", ""))
+        result = self.run_cli("--log-level", "WARNING", "done", "89217")
+        message, warning = result.stderr.splitlines()
+        self.assertEqual((result.returncode, result.stdout, message), (1, "", "No task with ID 89217."))
+        self.assert_log(warning, "WARNING", "task_not_found", "rejected", "done")
+        result = self.run_cli("--log-level", "ERROR", "done", "89217")
+        self.assertEqual((result.returncode, result.stderr), (1, "No task with ID 89217.\n"))
+
+    def test_logging_invalid_store_preserves_bytes(self):
+        contents = b'{"private-text"'
+        self.path.write_bytes(contents)
+        result = self.run_cli("--log-level", "ERROR", "add", "other-secret")
+        message, error = result.stderr.splitlines()
+        self.assertTrue(message.startswith("Could not read tasks.json:"))
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assert_log(error, "ERROR", "storage_read_failed", "error", "add")
+        self.assertEqual(self.path.read_bytes(), contents)
+
+    def test_logging_preserves_argparse_errors(self):
+        for args in (("--log-level", "INVALID", "list"), ("--log-level", "INFO", "add", "")):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn("error:", result.stderr)
+                self.assertFalse(any(line.startswith("{") for line in result.stderr.splitlines()))
+                self.assertFalse(self.path.exists())
+
+    def test_logging_list_preserves_legacy_store(self):
+        contents = b'[{"id": 7, "description": "synthetic-legacy", "completed": false}]'
+        self.path.write_bytes(contents)
+        result = self.run_cli("--log-level", "INFO", "list")
+        self.assertEqual((result.returncode, result.stdout), (0, "7. [ ] synthetic-legacy\n"))
+        self.assert_log(result.stderr, "INFO", "command_succeeded", "ok", "list")
+        self.assertEqual(self.path.read_bytes(), contents)
+
+    def test_logging_failed_save_omits_exception_details(self):
+        self.path.write_bytes(b"[]")
+        private_path = "/synthetic-private-path"
+        with patch("app.Path", side_effect=lambda name: self.path if name == "tasks.json" else Path(name)):
+            with patch("app.os.replace", side_effect=OSError(private_path)):
+                with patch("sys.stderr", new_callable=io.StringIO) as stderr, patch("sys.stdout") as stdout:
+                    self.assertEqual(app.main(["--log-level", "INFO", "add", "synthetic-secret"]), 1)
+                stdout.write.assert_not_called()
+        message, error = stderr.getvalue().splitlines()
+        self.assertIn(private_path, message)
+        self.assert_log(error, "ERROR", "storage_write_failed", "error", "add")
+        self.assertEqual(self.path.read_bytes(), b"[]")
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_logging_is_scoped_to_each_invocation(self):
+        with patch("app.load_tasks", return_value=[]), patch("sys.stdout"):
+            for level in ("INFO", "INFO", None):
+                options = ["--log-level", level] if level else []
+                with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                    self.assertEqual(app.main([*options, "list"]), 0)
+                if level:
+                    self.assert_log(stderr.getvalue(), "INFO", "command_succeeded", "ok", "list")
+                else:
+                    self.assertEqual(stderr.getvalue(), "")
+
+    def test_logging_stream_failure_preserves_exit_status(self):
+        with patch("app.load_tasks", return_value=[]), patch("sys.stdout") as stdout:
+            with patch("sys.stderr") as stderr:
+                stderr.write.side_effect = OSError("synthetic-private-path")
+                self.assertEqual(app.main(["--log-level", "INFO", "list"]), 0)
+            stdout.write.assert_any_call("No tasks.")
+            self.assertEqual(stderr.write.call_count, 1)
 
     def test_list_missing_or_empty_store(self):
         result = self.run_cli("list")
