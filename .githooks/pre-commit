@@ -1,0 +1,11 @@
+#!/bin/sh
+
+status=0
+
+printf '%s\n' 'Checking staged changes for whitespace errors...'
+git diff --cached --check || status=1
+
+printf '%s\n' 'Running the full unittest suite...'
+python3 -B -m unittest discover -s tests -v || status=1
+
+exit "$status"
