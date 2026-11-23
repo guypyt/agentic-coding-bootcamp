@@ -3,7 +3,7 @@
 A Python task management application.
 
 ## Requirements
-- Add, list, complete, and delete tasks
+- Add, list, complete, delete, and edit tasks
 - Store tasks in JSON
 - Use Python standard library only
 - Include automated tests
@@ -47,6 +47,15 @@ python3 app.py delete 2
 
 Use the task ID from `list`. Deletion takes effect immediately and surviving
 tasks keep their IDs.
+
+## Task title editing
+
+```sh
+python3 app.py edit 2 "New title"
+```
+
+Use the task ID from `list`. The title must contain non-whitespace text.
+The task keeps its ID, completion status, and position in the list.
 
 ## Tests
 
