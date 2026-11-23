@@ -28,6 +28,25 @@ On Windows PowerShell, activate the environment with
 Run `task-tracker` from the directory where you want to keep `tasks.json`.
 You can also run `python3 app.py` directly from the checkout.
 
+## Diagnostic logging
+
+Logging is off by default. Pass `--log-level` before the command to write one
+JSON record per log line to stderr. Choose `DEBUG`, `INFO`, `WARNING`, or
+`ERROR`. Each level includes records at that level and above.
+
+```sh
+task-tracker --log-level INFO list
+```
+
+```json
+{"timestamp":"2026-11-23T08:00:00.000Z","level":"INFO","event":"command_succeeded","status":"ok","command":"list"}
+```
+
+Normal output stays on stdout. On failure, stderr can contain both existing
+human-readable diagnostics and JSON records, so parse it one line at a time.
+Help and argument errors use the usual CLI output. Structured records omit
+task titles, IDs, file paths, and exception details.
+
 ## Task creation
 
 ```sh
