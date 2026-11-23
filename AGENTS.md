@@ -1,12 +1,13 @@
 # Task Tracker CLI
 
-A local command-line app for adding, listing, completing, and deleting tasks.
-Use Python 3.8 or newer and the standard library only.
+A local command-line app for adding, listing, completing, deleting, and editing tasks.
+Use Python 3.11 or newer. The application uses only the standard library at runtime.
 
 ## Architecture
 
 - `app.py` contains the `argparse` CLI, task operations, and JSON storage.
-  `main(argv=None)` dispatches `add`, `list`, `done`, and `delete`.
+  `main(argv=None)` dispatches `add`, `list`, `done`, `delete`, and `edit`.
+  `pyproject.toml` registers the installed `task-tracker` command with that entry point.
 - `tasks.json` is stored in the current working directory and ignored by Git.
   It contains an array of records with a positive integer `id`, a `title`,
   and a Boolean `completed`. The loader accepts legacy `description` fields,
