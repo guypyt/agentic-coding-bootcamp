@@ -78,3 +78,40 @@ or its assets. Inspect the draft and the successful run's artifact before
 recovering any missing assets in GitHub. Keep published tags and assets fixed,
 and use a new version for any later changes. Distributions are published
 through GitHub Releases only.
+
+## Verify uploaded release assets
+
+Run **Verify GitHub Release** from `main` in Actions with the exact release
+tag. For a draft, also supply its numeric release ID. Draft visibility
+depends on the authenticated principal. If the workflow's read-only token
+cannot see the draft, run locally with an authorized maintainer credential
+that has Contents read access.
+
+From a trusted checkout, use Python 3.11 or newer. Set `GH_TOKEN` securely
+in the calling shell for private or draft releases. Use a new output
+directory inside a temporary directory. Add `--draft-id ID` to the download
+command when selecting a draft.
+
+```sh
+work_dir=$(mktemp -d)
+python3 scripts/verify_release.py download --repo guypyt/agentic-coding-bootcamp \
+  --tag v0.1.0 --output-dir "$work_dir/assets"
+env -u GH_TOKEN -u GITHUB_TOKEN python3 scripts/verify_release.py verify \
+  --tag v0.1.0 --assets-dir "$work_dir/assets"
+```
+
+For offline verification, provide a directory with the exact wheel and
+sdist names and add `--wheelhouse DIR` to `verify`. The wheelhouse must
+contain the sdist's build backend and all its build dependencies as wheels.
+The verifier uses the wheelhouse without contacting a package index.
+Locally built artifacts test the verification path. Record live GitHub
+verification only after downloading and testing the selected release assets.
+
+An HTTP 403 or 404 can indicate insufficient access or an unavailable
+release. Confirm the tag, draft ID, and credential visibility. A size,
+digest, or metadata mismatch stops installation. Installation or CLI failures
+are reported for each format, and any failure exits nonzero. A missing
+GitHub digest is reported as a limitation. Without a wheelhouse, isolated
+sdist builds may fetch build dependencies from PyPI. Only use trusted assets.
+A virtual environment isolates package installations but does not sandbox
+build code.
