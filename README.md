@@ -10,7 +10,7 @@ A Python task management application.
 
 ## Installation
 
-The package requires Python 3.11 or newer. CI verifies Python 3.11, 3.12,
+Task Tracker supports Python 3.11 or newer. CI verifies Python 3.11, 3.12,
 and 3.13. From the repository root, create and activate a virtual environment
 on macOS or Linux:
 
