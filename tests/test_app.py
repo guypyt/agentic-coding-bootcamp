@@ -68,6 +68,25 @@ class EditTaskTests(unittest.TestCase):
         self.assertEqual(tasks, [task])
 
 
+class CalculateStatsTests(unittest.TestCase):
+    def test_counts_without_mutating_tasks(self):
+        pending = {"id": 1, "title": "First", "completed": False}
+        completed = {"id": 2, "description": "Second", "completed": True}
+        for records, expected in [
+            ([], (0, 0, 0)),
+            ([pending], (1, 0, 1)),
+            ([completed], (1, 1, 0)),
+            ([pending, completed], (2, 1, 1)),
+        ]:
+            with self.subTest(expected=expected):
+                tasks = [record.copy() for record in records]
+                self.assertEqual(
+                    app._calculate_stats(tasks),
+                    dict(zip(("total", "completed", "pending"), expected)),
+                )
+                self.assertEqual(tasks, records)
+
+
 class StoredTaskTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -118,7 +137,66 @@ class StoredTaskTests(unittest.TestCase):
         with patch("app.load_tasks", return_value=[]), patch("app.save_tasks") as save:
             with patch("sys.stdout"):
                 self.assertEqual(app.main(["stats"]), 0)
+                self.assertEqual(app.main(["stats", "--json"]), 0)
         save.assert_not_called()
+
+    def test_json_stats_counts_and_preserves_storage(self):
+        pending = b'{"id":1,"title":"First","completed":false}'
+        completed = b'{"id":2,"description":"Second","completed":true}'
+        other_completed = b'{"id":3,"title":"Third","completed":true}'
+        for contents, total, done in [
+            (None, 0, 0),
+            (b" [ ]\n", 0, 0),
+            (b"[" + pending + b"]", 1, 0),
+            (b"[" + completed + b"]", 1, 1),
+            (b"[" + b",".join((pending, completed, other_completed)) + b"]\n", 3, 2),
+        ]:
+            with self.subTest(contents=contents):
+                if contents is not None:
+                    self.path.write_bytes(contents)
+                self.assert_stats(total, done)
+                result = self.run_cli("stats", "--json")
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assert_json_counts(result.stdout, total, done)
+                if contents is None:
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(self.path.read_bytes(), contents)
+
+    def assert_json_counts(self, output, total, completed):
+        counts = json.loads(output)
+        self.assertEqual(counts, {
+            "total": total, "completed": completed, "pending": total - completed,
+        })
+        for value in counts.values():
+            self.assertIs(type(value), int)
+
+    def test_json_stats_logging_stays_on_stderr(self):
+        result = self.run_cli("--log-level", "INFO", "stats", "--json")
+        self.assertEqual(result.returncode, 0)
+        self.assert_json_counts(result.stdout, 0, 0)
+        record, = result.stderr.splitlines()
+        self.assert_log(record, "INFO", "command_succeeded", "ok", "stats")
+
+    def test_stats_cannot_read_storage_directory(self):
+        self.path.mkdir()
+        for args in (("stats",), ("stats", "--json")):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertTrue(result.stderr.startswith("Could not read tasks.json:"))
+                self.assertTrue(self.path.is_dir())
+                self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_stats_json_flag_scope(self):
+        help_result = self.run_cli("stats", "--help")
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn("--json", help_result.stdout)
+        for args in (("list", "--json"), ("stats", "--json", "extra")):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn("unrecognized arguments", result.stderr)
 
     def test_stats_rejects_extra_arguments(self):
         result = self.run_cli("stats", "extra")
@@ -141,6 +219,11 @@ class StoredTaskTests(unittest.TestCase):
                 else:
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
                     message, record = result.stderr.splitlines()
+                    self.assertTrue(message.startswith("Could not read tasks.json:"))
+                    self.assert_log(record, "ERROR", "storage_read_failed", "error", "stats")
+                    json_result = self.run_cli("--log-level", "INFO", "stats", "--json")
+                    self.assertEqual((json_result.returncode, json_result.stdout), (1, ""))
+                    message, record = json_result.stderr.splitlines()
                     self.assertTrue(message.startswith("Could not read tasks.json:"))
                     self.assert_log(record, "ERROR", "storage_read_failed", "error", "stats")
                 self.assertEqual(self.path.read_bytes(), contents)
@@ -376,8 +459,10 @@ class StoredTaskTests(unittest.TestCase):
 
     def test_invalid_store_is_preserved(self):
         record = '{"id": 1, "title": "Read", "completed": false}'
-        commands = (("add", "Buy milk"), ("list",), ("stats",), ("done", "1"),
-                    ("delete", "1"), ("edit", "1", "New"))
+        commands = (
+            ("add", "Buy milk"), ("list",), ("stats",), ("stats", "--json"),
+            ("done", "1"), ("delete", "1"), ("edit", "1", "New"),
+        )
         for contents in (b"{", b"[{}]", f"[{record}, {record}]".encode("utf-8")):
             for args in commands:
                 with self.subTest(contents=contents, args=args):
