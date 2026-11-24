@@ -134,6 +134,12 @@ def positive_task_id(value):
     raise argparse.ArgumentTypeError("task ID must be a positive integer")
 
 
+def _calculate_stats(tasks) -> dict[str, int]:
+    total = len(tasks)
+    completed = sum(task["completed"] for task in tasks)
+    return {"total": total, "completed": completed, "pending": total - completed}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -143,7 +149,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("add", help="add a pending task").add_argument("title")
     commands.add_parser("list", help="list saved tasks")
-    commands.add_parser("stats", help="show total, completed, and pending task counts")
+    stats_parser = commands.add_parser("stats", help="show total, completed, and pending task counts")
+    stats_parser.add_argument("--json", action="store_true", help="output counts as JSON")
     commands.add_parser("done", help="mark a task complete").add_argument(
         "task_id", type=positive_task_id
     )
@@ -194,9 +201,11 @@ def _run_command(args, logger=None):
         return 0
 
     if args.command == "stats":
-        total = len(tasks)
-        completed = sum(task["completed"] for task in tasks)
-        print(f"Total: {total}\nCompleted: {completed}\nPending: {total - completed}")
+        counts = _calculate_stats(tasks)
+        if args.json:
+            print(json.dumps(counts))
+        else:
+            print("Total: {total}\nCompleted: {completed}\nPending: {pending}".format(**counts))
         log_event(logging.INFO, "command_succeeded", "ok")
         return 0
 
